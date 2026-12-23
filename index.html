@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>Deadlock build usage</title>
+<p>This page passes public build usage numbers from the Deadlock API to a Deadlock UI mod.
+It stores nothing and is not affiliated with Valve or the Deadlock API.</p>
+<script>
+"use strict";
+// Address: #hero or #hero/size. Answers through the page title, in parts of at most `size` characters:
+//   BC1|hero|hour|part|parts|text     the joined text is [[build ID, players, matches, wins], ...]
+//   BC1|hero|error
+let turn = 0;
+
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+async function answer() {
+  const mine = ++turn;
+  const address = /^#([1-9]\d{0,2})(?:\/(\d{3,4}))?$/.exec(location.hash);
+  const size = Number(address?.[2] ?? 1000);
+  if (!address || size < 100 || size > 4000) return;
+  const hero = address[1];
+  const to = Math.floor(Date.now() / 3600000) * 3600, from = to - 7 * 24 * 3600;
+  let text;
+  try {
+    const reply = await fetch("https://api.deadlock-api.com/v1/analytics/hero-build-stats" +
+      `?hero_ids=${hero}&min_unix_timestamp=${from}&max_unix_timestamp=${to}`);
+    if (!reply.ok) throw new Error("API error");
+    const rows = (await reply.json()).map((r) => [r.hero_build_id, r.players, r.matches, r.wins]);
+    if (!rows.flat().every((n) => Number.isInteger(n) && n >= 0)) throw new Error("unexpected data");
+    text = JSON.stringify(rows);
+  } catch {
+    if (mine === turn) document.title = `BC1|${hero}|error`;
+    return;
+  }
+  const room = size - 40;
+  const parts = Math.ceil(text.length / room);
+  // Everything is sent twice, in case the game misses a quick title change.
+  for (let i = 0; i < 2 * parts; i++) {
+    if (mine !== turn) return;
+    const part = i % parts;
+    document.title = `BC1|${hero}|${to}|${part}|${parts}|${text.slice(part * room, (part + 1) * room)}`;
+    await wait(60);
+  }
+}
+
+addEventListener("hashchange", answer);
+answer();
+</script>
+</html>

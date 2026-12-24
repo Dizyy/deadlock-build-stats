@@ -7,30 +7,72 @@
 It stores nothing and is not affiliated with Valve or the Deadlock API.</p>
 <script>
 "use strict";
-// Address: #hero or #hero/size. Answers through the page title, in parts of at most `size` characters:
-//   BC1|hero|hour|part|parts|text     the joined text is [[build ID, players, matches, wins], ...]
-//   BC1|hero|error
+// Address: #hero, #hero/size, #hero/size/author.author or #hero/size/more. Answers through the page title, in parts of at most `size` characters:
+//   BC1|hero|hour|part|parts|text     the joined text is [[build ID, players, matches, wins], ...], builds with 20+ matches
+//   BC2|hero|hour|part|parts|text     with authors: [[author, ...], [[author, name, build ID, players, matches, wins], ...]]
+//   BC3|hero|hour|part|parts|text     with "more": [[build ID, matches and wins the week before, matches and wins in Oracle and higher], ...]
+//   BC1|hero|error, and the same for BC2 and BC3
+const API = "https://api.deadlock-api.com/v1/";
 let turn = 0;
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
+async function ask(path) {
+  const reply = await fetch(API + path);
+  if (!reply.ok) throw new Error("API error");
+  return reply.json();
+}
+
+function counts(r) {
+  const numbers = [r.hero_build_id, r.players, r.matches, r.wins];
+  if (!numbers.every((n) => Number.isInteger(n) && n >= 0)) throw new Error("unexpected data");
+  return numbers;
+}
+
+// Every build these authors made for the hero, also those with few or no matches. An author that fails is left out.
+async function buildsOf(authors, hero, stats) {
+  const played = new Map((await ask(stats + "&min_matches=1")).map(counts).map((c) => [c[0], c]));
+  const todo = [...authors], done = [], builds = [];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (todo.length) {
+      const author = todo.shift();
+      try {
+        const made = await ask(`builds?hero_id=${hero}&author_id=${author}&only_latest=true&limit=1000`);
+        builds.push(...made.map(({ hero_build: b }) =>
+          [author, String(b.name ?? ""), ...(played.get(b.hero_build_id) ?? [b.hero_build_id, 0, 0, 0])]));
+        done.push(author);
+      } catch { /* the mod shows nothing for this author */ }
+    }
+  }));
+  if (!done.length) throw new Error("no author could be read");
+  return [done, builds];
+}
+
+async function moreOf(week, from, to) {
+  const [before, high] = await Promise.all([ask(week(from - 7 * 24 * 3600, from)), ask(week(from, to) + "&min_average_badge=80")]);
+  const rows = new Map();
+  before.map(counts).forEach(([id, , matches, wins]) => rows.set(id, [id, matches, wins, 0, 0]));
+  high.map(counts).forEach(([id, , matches, wins]) => rows.set(id, [...(rows.get(id) ?? [id, 0, 0]).slice(0, 3), matches, wins]));
+  return [...rows.values()];
+}
+
 async function answer() {
   const mine = ++turn;
-  const address = /^#([1-9]\d{0,2})(?:\/(\d{3,4}))?$/.exec(location.hash);
+  const address = /^#([1-9]\d{0,2})(?:\/(\d{3,4})(?:\/(more|\d{1,10}(?:\.\d{1,10}){0,59}))?)?$/.exec(location.hash);
   const size = Number(address?.[2] ?? 1000);
   if (!address || size < 100 || size > 4000) return;
-  const hero = address[1];
+  const hero = address[1], extra = address[3], kind = !extra ? "BC1" : extra === "more" ? "BC3" : "BC2";
   const to = Math.floor(Date.now() / 3600000) * 3600, from = to - 7 * 24 * 3600;
+  const week = (min, max) => `analytics/hero-build-stats?hero_ids=${hero}&min_unix_timestamp=${min}&max_unix_timestamp=${max}`;
   let text;
   try {
-    const reply = await fetch("https://api.deadlock-api.com/v1/analytics/hero-build-stats" +
-      `?hero_ids=${hero}&min_unix_timestamp=${from}&max_unix_timestamp=${to}`);
-    if (!reply.ok) throw new Error("API error");
-    const rows = (await reply.json()).map((r) => [r.hero_build_id, r.players, r.matches, r.wins]);
-    if (!rows.flat().every((n) => Number.isInteger(n) && n >= 0)) throw new Error("unexpected data");
-    text = JSON.stringify(rows);
+    const data = kind === "BC1" ? (await ask(week(from, to))).map(counts)
+      : kind === "BC3" ? await moreOf(week, from, to)
+      : await buildsOf(extra.split(".").map(Number), hero, week(from, to));
+    // Only plain characters: a title loses spaces at its ends, and names can hold any sign.
+    text = JSON.stringify(data).replace(/[^\x21-\x7e]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
   } catch {
-    if (mine === turn) document.title = `BC1|${hero}|error`;
+    if (mine === turn) document.title = `${kind}|${hero}|error`;
     return;
   }
   const room = size - 40;
@@ -39,7 +81,7 @@ async function answer() {
   for (let i = 0; i < 2 * parts; i++) {
     if (mine !== turn) return;
     const part = i % parts;
-    document.title = `BC1|${hero}|${to}|${part}|${parts}|${text.slice(part * room, (part + 1) * room)}`;
+    document.title = `${kind}|${hero}|${to}|${part}|${parts}|${text.slice(part * room, (part + 1) * room)}`;
     await wait(60);
   }
 }
